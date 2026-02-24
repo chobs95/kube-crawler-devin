@@ -15,6 +15,7 @@ function App() {
   ]);
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef(null);
+  const ws = useRef(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -26,13 +27,51 @@ function App() {
     if (root) {
       root.dataset.build = BUILD_SIGNATURE;
     }
+
+    const wsProtocol = window.location.protocol === 'https' ? 'wss' : 'ws';
+    const wsUrl = `${wsProtocol}://${window.location.host}/ws`;
+
+    ws.current = new WebSocket(wsUrl);
+
+    ws.current.onopen = () => {
+      console.log('WebSocket connected');
+    };
+
+    ws.current.onmessage = (event) => {
+      const botMessage = {
+        id: Date.now(),
+        type: 'bot',
+        content: event.data,
+      };
+      setMessages((prev) => [...prev, botMessage]);
+      setIsTyping(false);
+    };
+
+    ws.current.onerror = (error) => {
+      console.error('WebSocket error:', error);
+      const errorMessage = {
+        id: Date.now(),
+        type: 'bot',
+        content: `Error: Could not connect to the agent. Please check the server status.`,
+      };
+      setMessages((prev) => [...prev, errorMessage]);
+      setIsTyping(false);
+    };
+
+    ws.current.onclose = () => {
+      console.log('WebSocket disconnected');
+    };
+
+    return () => {
+      ws.current.close();
+    };
   }, []);
 
   useEffect(() => {
     scrollToBottom();
   }, [messages, isTyping]);
 
-  const handleSend = async (overrideMessage) => {
+  const handleSend = (overrideMessage) => {
     const outbound = (overrideMessage ?? message).trim();
 
     if (!outbound) return;
@@ -47,35 +86,15 @@ function App() {
     setIsTyping(true);
     setMessage('');
 
-    try {
-      const response = await fetch('/api/process', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ message: outbound }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const data = await response.json();
-
-      const botMessage = {
-        id: Date.now(),
-        type: 'bot',
-        content: data.response,
-      };
-      setMessages((prev) => [...prev, botMessage]);
-    } catch (error) {
+    if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+      ws.current.send(outbound);
+    } else {
       const errorMessage = {
         id: Date.now(),
         type: 'bot',
-        content: `Error: ${error.message}`,
+        content: 'WebSocket is not connected.',
       };
       setMessages((prev) => [...prev, errorMessage]);
-    } finally {
       setIsTyping(false);
     }
   };
