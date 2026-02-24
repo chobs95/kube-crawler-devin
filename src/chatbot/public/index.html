@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kube Navigator AI</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 0; background-color: #f4f4f9; display: flex; justify-content: center; align-items: center; height: 100vh; }
+        .chat-container { width: 90%; max-width: 800px; height: 90vh; background-color: #fff; box-shadow: 0 0 20px rgba(0,0,0,0.1); border-radius: 10px; display: flex; flex-direction: column; }
+        .header { background-color: #4a4a4a; color: white; padding: 20px; border-radius: 10px 10px 0 0; text-align: center; }
+        .header h1 { margin: 0; font-size: 1.5em; }
+        .messages { flex-grow: 1; padding: 20px; overflow-y: auto; border-top: 1px solid #ddd; border-bottom: 1px solid #ddd; }
+        .message { margin-bottom: 15px; display: flex; flex-direction: column; }
+        .user { align-items: flex-end; }
+        .bot { align-items: flex-start; }
+        .message-bubble { max-width: 70%; padding: 10px 15px; border-radius: 15px; line-height: 1.5; }
+        .user .message-bubble { background-color: #007bff; color: white; }
+        .bot .message-bubble { background-color: #e9e9eb; color: #333; white-space: pre-wrap; }
+        .input-area { display: flex; padding: 20px; border-top: 1px solid #ddd; }
+        #message-input { flex-grow: 1; padding: 10px; border: 1px solid #ccc; border-radius: 5px; resize: none; }
+        #send-button { margin-left: 10px; padding: 10px 20px; background-color: #007bff; color: white; border: none; border-radius: 5px; cursor: pointer; }
+        #send-button:disabled { background-color: #a0a0a0; }
+        .typing-indicator { color: #888; font-style: italic; }
+    </style>
+</head>
+<body>
+    <div class="chat-container">
+        <div class="header">
+            <h1>KUBE NAVIGATOR AI</h1>
+        </div>
+        <div class="messages" id="messages">
+            <div class="message bot">
+                <div class="message-bubble">Hello! I can answer questions about your Kubernetes cluster. What would you like to know?</div>
+            </div>
+        </div>
+        <div class="input-area">
+            <textarea id="message-input" placeholder="Ask me anything about your cluster..." rows="1"></textarea>
+            <button id="send-button">Send</button>
+        </div>
+    </div>
+
+    <script>
+        const messagesContainer = document.getElementById('messages');
+        const messageInput = document.getElementById('message-input');
+        const sendButton = document.getElementById('send-button');
+
+        const addMessage = (type, content) => {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${type}`;
+            
+            const bubbleDiv = document.createElement('div');
+            bubbleDiv.className = 'message-bubble';
+            bubbleDiv.textContent = content;
+            
+            messageDiv.appendChild(bubbleDiv);
+            messagesContainer.appendChild(messageDiv);
+            messagesContainer.scrollTop = messagesContainer.scrollHeight;
+        };
+
+        const showTypingIndicator = () => {
+            let indicator = document.getElementById('typing-indicator');
+            if (!indicator) {
+                indicator = document.createElement('div');
+                indicator.id = 'typing-indicator';
+                indicator.className = 'message bot typing-indicator';
+                indicator.textContent = 'Thinking...';
+                messagesContainer.appendChild(indicator);
+            }
+            messagesContainer.scrollTop = messagesContainer.scrollHeight;
+        };
+
+        const hideTypingIndicator = () => {
+            const indicator = document.getElementById('typing-indicator');
+            if (indicator) {
+                indicator.remove();
+            }
+        };
+
+        const handleSend = async () => {
+            const message = messageInput.value.trim();
+            if (!message) return;
+
+            addMessage('user', message);
+            messageInput.value = '';
+            sendButton.disabled = true;
+            showTypingIndicator();
+
+            try {
+                const response = await fetch('/api/process', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message }),
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                hideTypingIndicator();
+                addMessage('bot', data.response);
+
+            } catch (error) {
+                hideTypingIndicator();
+                addMessage('bot', `Error: ${error.message}`);
+            } finally {
+                sendButton.disabled = false;
+            }
+        };
+
+        sendButton.addEventListener('click', handleSend);
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSend();
+            }
+        });
+    </script>
+</body>
+</html>

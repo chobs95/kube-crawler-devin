@@ -1,0 +1,30 @@
+#!/bin/bash
+
+set -ex
+
+REGISTRY="europe-west2-docker.pkg.dev/francis-sandbox-xsza6/barclays"
+TAG=$(date +%s)
+
+echo "Building and pushing Docker images to ${REGISTRY}"
+
+# Build and push agent service
+echo "Building agent service..."
+podman build --platform=linux/amd64 -f agent.Dockerfile -t ${REGISTRY}/kube-crawler-agent:${TAG} .
+echo "Pushing agent service..."
+podman push ${REGISTRY}/kube-crawler-agent:${TAG}
+
+# Build and push Chatbot service
+echo "Building Chatbot service..."
+podman build --no-cache --platform=linux/amd64 -f chatbot.Dockerfile -t ${REGISTRY}/kube-crawler-chatbot:${TAG} .
+echo "Pushing Chatbot service..."
+podman push ${REGISTRY}/kube-crawler-chatbot:${TAG}
+
+echo "All images built and pushed successfully!"
+
+# Deploy apps
+kubectl apply -f k8s/chatbot/
+kubectl apply -f k8s/agent/
+
+# Update deployments with new image tags
+sed "s/__TAG__/${TAG}/g" k8s/chatbot/deployment.yaml | kubectl apply -f -
+sed "s/__TAG__/${TAG}/g" k8s/agent/deployment.yaml | kubectl apply -f -
