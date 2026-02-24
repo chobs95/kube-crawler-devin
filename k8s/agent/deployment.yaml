@@ -20,6 +20,9 @@ spec:
         image: europe-west2-docker.pkg.dev/francis-sandbox-xsza6/barclays/kube-crawler-agent:__TAG__
         ports:
         - containerPort: 3001
+        volumeMounts:
+        - name: agent-storage
+          mountPath: /data
         env:
         - name: PORT
           value: "3001"
@@ -32,3 +35,7 @@ spec:
           value: "https://api.dev.halo.engineer/v1/ai"
         - name: OPENAI_MODEL
           value: "google/gemini-3-pro-preview"
+      volumes:
+      - name: agent-storage
+        persistentVolumeClaim:
+          claimName: agent-pvc

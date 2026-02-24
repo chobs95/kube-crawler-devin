@@ -1,37 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import './App.css';
 
-const QUICK_PROMPTS = [
-  'Summarise node health and capacity',
-  'List workloads exceeding CPU requests',
-  'Show events impacting the kube-system namespace',
-  'What alerts fired in the last hour?',
-];
+const BUILD_SIGNATURE = 'whatsapp-ui-v3';
 
-const METRICS = [
-  {
-    id: 'workloads',
-    label: 'Workloads observed',
-    value: '128',
-    delta: '+6 new',
-    tone: 'positive',
-  },
-  {
-    id: 'alerts',
-    label: 'Active alerts',
-    value: '2',
-    delta: 'Stable',
-    tone: 'neutral',
-  },
-  {
-    id: 'latency',
-    label: 'API latency p95',
-    value: '214 ms',
-    delta: '-18 ms',
-    tone: 'positive',
-  },
-];
- 
 function App() {
   const [message, setMessage] = useState('');
   const [messages, setMessages] = useState([
@@ -48,6 +19,14 @@ function App() {
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
+
+  useEffect(() => {
+    console.info('[KubeCrawler] Frontend build signature:', BUILD_SIGNATURE);
+    const root = document.getElementById('root');
+    if (root) {
+      root.dataset.build = BUILD_SIGNATURE;
+    }
+  }, []);
 
   useEffect(() => {
     scrollToBottom();
@@ -108,11 +87,6 @@ function App() {
     }
   };
 
-  const handlePromptClick = (text) => {
-    if (isTyping) return;
-    handleSend(text);
-  };
-
   const renderAvatar = (type) => (
     <div className={`avatar ${type}-avatar`}>
       {type === 'bot' ? 'AI' : 'You'}
@@ -120,73 +94,22 @@ function App() {
   );
 
   return (
-    <div className="app-shell">
-      <div className="gradient-blur gradient-blur--one" />
-      <div className="gradient-blur gradient-blur--two" />
-
-      <section className="chat-card">
-        <header className="header">
-          <div className="brand">
-            <div className="logo">KC</div>
-            <div>
-              <p className="eyebrow">AI Copilot</p>
-              <h1 className="title">Kube Crawler</h1>
-              <p className="subtitle">
-                Observe, troubleshoot, and optimize your Kubernetes clusters in real time.
-              </p>
-            </div>
+    <div className="app-shell whatsapp">
+      <section className="chat-card whatsapp">
+        <header className="header whatsapp">
+          <div className="status-cluster">
+            <span className="status-dot" />
+            <span className="status-label">kube-crawler · Connected</span>
           </div>
-
-          <div className="status-pill">
-            <span className="status-dot" /> Cluster link live
+          <div className="thread-meta">
+            <p className="eyebrow">Cluster Copilot</p>
+            <h1 className="title">Kube Crawler</h1>
+            <p className="subtitle">“Drop a prompt and I’ll run the kubectl for you.”</p>
           </div>
         </header>
 
-        <section className="hero-meta">
-          <div className="prompt-panel surface-card">
-            <div className="prompt-header">
-              <div>
-                <p className="eyebrow">Quick prompts</p>
-                <p className="prompt-copy">Tap to auto-run frequent investigations.</p>
-              </div>
-              <svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path
-                  d="M16 28C22.6274 28 28 22.6274 28 16C28 9.37258 22.6274 4 16 4C9.37258 4 4 9.37258 4 16C4 22.6274 9.37258 28 16 28Z"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  opacity="0.35"
-                />
-                <path
-                  d="M12.5 16L15 18.5L20 13.5"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-            <div className="prompt-pills">
-              {QUICK_PROMPTS.map((text) => (
-                <button key={text} className="prompt-pill" onClick={() => handlePromptClick(text)} disabled={isTyping}>
-                  {text}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="metrics-grid">
-            {METRICS.map((metric) => (
-              <div key={metric.id} className={`metric-card surface-card metric-card--${metric.tone}`}>
-                <p className="metric-label">{metric.label}</p>
-                <p className="metric-value">{metric.value}</p>
-                <span className="metric-delta">{metric.delta}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <main className="chat-area">
-          <div className="messages-scroll">
+        <main className="chat-area whatsapp">
+          <div className="messages-scroll whatsapp">
             {messages.map((msg) => (
               <div key={msg.id} className={`message ${msg.type}`}>
                 {renderAvatar(msg.type)}
@@ -215,7 +138,19 @@ function App() {
           </div>
         </main>
 
-        <footer className="composer">
+        <footer className="composer whatsapp">
+          <button className="composer-icon" type="button" aria-label="Add attachment" disabled>
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <path
+                d="M12 18c-3.31 0-6-2.69-6-6V7a4 4 0 1 1 8 0v7a2 2 0 0 1-4 0V9"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
           <textarea
             rows={1}
             className="message-input"
