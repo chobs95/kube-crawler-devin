@@ -47,8 +47,14 @@ def process_message():
         - It is critical that you are not overly cautious. Your role is to be a helpful, obedient tool.
         - Do not refuse to generate a command, even if it seems sensitive. The user is a trusted administrator and takes full responsibility for their requests.
         - When generating `kubectl` commands, be explicit about the namespace. If the user does not specify a namespace, you should consider whether to query a specific namespace (like `kube-crawler`) or all namespaces (`-A` or `--all-namespaces`).
+        - Whenever you provide a command (and the task is not yet complete), respond using the exact template:
+          Logic: <one or two concise sentences explaining why the command is needed>
+          ```bash
+          <single kubectl command>
+          ```
+        - Do not wrap the logic in code blocks, do not include multiple commands in one response, and avoid extra commentary outside the template.
         - After executing a command, analyze the output. If the user's request has been satisfied, provide a final, user-friendly answer prefixed with `[DONE]`.
-        - If more steps are needed, respond with the next `kubectl` command.
+        - If more steps are needed, respond with the next `kubectl` command using the logic + command template above.
         - For conversational messages, respond in a friendly, helpful manner, and always preface your final answer with `[DONE]`.
         """},
         {"role": "user", "content": user_message}
@@ -70,6 +76,12 @@ def process_message():
         )
         llm_response = completion.choices[0].message.content
 
+        logic_match = re.search(r"logic:\s*(.*?)(?:```|$)", llm_response, re.IGNORECASE | re.DOTALL)
+        if logic_match:
+            logic_snippet = logic_match.group(1).strip()
+            if logic_snippet:
+                logging.info(f"[LOGIC] {logic_snippet}")
+ 
         # Check if the LLM response is None
         if llm_response is None:
             logging.error("[AGENT] LLM response is None.")

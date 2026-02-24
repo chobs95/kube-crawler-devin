@@ -1,7 +1,5 @@
 #!/bin/bash
 
-set -ex
-
 REGISTRY="europe-west2-docker.pkg.dev/francis-sandbox-xsza6/barclays"
 TAG=$(date +%s)
 
@@ -15,7 +13,7 @@ podman push ${REGISTRY}/kube-crawler-agent:${TAG}
 
 # Build and push Chatbot service
 echo "Building Chatbot service..."
-podman build --no-cache --platform=linux/amd64 -f chatbot.Dockerfile -t ${REGISTRY}/kube-crawler-chatbot:${TAG} .
+podman build --platform=linux/amd64 -f chatbot.Dockerfile -t ${REGISTRY}/kube-crawler-chatbot:${TAG} .
 echo "Pushing Chatbot service..."
 podman push ${REGISTRY}/kube-crawler-chatbot:${TAG}
 
