@@ -22,7 +22,7 @@ spec:
         - containerPort: 3001
         volumeMounts:
         - name: agent-storage
-          mountPath: /data
+          mountPath: /conversations
         env:
         - name: PORT
           value: "3001"
