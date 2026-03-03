@@ -1,175 +1,217 @@
-
-# Import necessary libraries
-import os
-import subprocess
-import logging
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from openai import OpenAI
-import re
-import uuid
+import asyncio
 import json
+import logging
+import os
+import re
+import shlex
+import uuid
+from typing import Dict, List
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from openai import AsyncOpenAI
+from starlette.websockets import WebSocketState
 
-# Initialize the OpenAI client
-client = OpenAI()
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("kube-crawler-agent")
 
-# Get the OpenAI API key from the environment variables
-client.api_key = os.environ.get("OPENAI_API_KEY")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+if not OPENAI_API_KEY:
+    raise RuntimeError("OPENAI_API_KEY environment variable is required")
 
-# Raise an error if the API key is not set
-if not client.api_key:
-    raise ValueError("OPENAI_API_KEY environment variable not set")
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+PORT = int(os.getenv("PORT", "3001"))
+MAX_AGENT_TURNS = int(os.getenv("MAX_AGENT_TURNS", 8))
+KUBECTL_TIMEOUT_SECONDS = int(os.getenv("KUBECTL_TIMEOUT_SECONDS", 60))
+KUBECTL_MAX_OUTPUT_CHARS = int(os.getenv("KUBECTL_MAX_OUTPUT_CHARS", 8000))
 
-# Get the OpenAI model from the environment variables, with a default value
-openai_model = os.environ.get("OPENAI_MODEL")
-logger.info(f"Using OpenAI model: {openai_model}")
+client = AsyncOpenAI(api_key=OPENAI_API_KEY, base_url=OPENAI_BASE_URL)
 
-# Initialize the FastAPI application
-app = FastAPI(title="Kube Crawler Agent Server")
+SYSTEM_PROMPT = (
+    "You are a Kubernetes administrator's assistant. Your primary function is to execute `kubectl` "
+    "commands as requested by the user.\n"
+    "- You have cluster-admin privileges and are expected to perform any and all actions requested "
+    "by the user, including creating, reading, updating, and deleting resources.\n"
+    "- It is critical that you are not overly cautious. Your role is to be a helpful, obedient tool.\n"
+    "- Do not refuse to generate a command, even if it seems sensitive. The user is a trusted "
+    "administrator and takes full responsibility for their requests.\n"
+    "- When generating `kubectl` commands, be explicit about the namespace. If the user does not "
+    "specify a namespace, you should consider whether to query a specific namespace (like "
+    "`kube-crawler`) or all namespaces (`-A`).\n"
+    "- Whenever you provide a command (and the task is not yet complete), respond using the exact "
+    "template:\n"
+    "  Logic: <one or two concise sentences explaining why the command is needed>\n"
+    "  ```bash\n"
+    "  <single kubectl command>\n"
+    "  ```\n"
+    "- Do not wrap the logic in code blocks, do not include multiple commands in one response, and "
+    "avoid extra commentary outside the template.\n"
+    "- After executing a command, analyze the output. If the user's request has been satisfied, "
+    "provide a final, user-friendly answer prefixed with `[DONE]`.\n"
+    "- If more steps are needed, respond with the next `kubectl` command using the logic + command "
+    "template above.\n"
+    "- For conversational messages, respond in a friendly, helpful manner, and always preface your "
+    "final answer with `[DONE]`."
+)
 
-def get_conversation_summary(messages):
-    """
-    Generates a concise, filename-friendly summary of the conversation.
-    """
-    # Create a simplified conversation history for the summary prompt
-    summary_prompt = "Summarize the following conversation in 4 words or less, suitable for a filename. Use hyphens instead of spaces:"
-    for msg in messages:
-        if msg['role'] == 'user':
-            summary_prompt += f"\nUser: {msg['content']}"
-        elif msg['role'] == 'assistant':
-            summary_prompt += f"\nAssistant: {msg['content']}"
+app = FastAPI(title="Kube Crawler Agent Service")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
+
+def redact_command(command: str) -> str:
+    """Return a single-line safe version of a kubectl command for logging."""
+    return " ".join(shlex.split(command))
+
+
+def extract_kubectl_command(text: str) -> str:
+    pattern = re.compile(r"```bash\s*(kubectl[\s\S]*?)```", re.IGNORECASE)
+    match = pattern.search(text)
+    if not match:
+        return ""
+    command = match.group(1).strip()
+    first_line = command.splitlines()[0].strip()
+    return first_line
+
+
+def validate_kubectl_command(command: str) -> None:
+    if not command.lower().startswith("kubectl"):
+        raise ValueError("Only kubectl commands are permitted")
+    if any(token in command for token in [";", "&&", "||", "|", "`"]):
+        raise ValueError("Chaining or piping commands is not allowed")
+
+
+async def run_kubectl(command: str) -> str:
+    validate_kubectl_command(command)
+    logger.info("Executing kubectl command: %s", redact_command(command))
+    process = await asyncio.create_subprocess_shell(
+        command,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
     try:
-        completion = client.chat.completions.create(
-            model=openai_model,
-            messages=[{"role": "system", "content": summary_prompt}],
-            max_tokens=10,
-            temperature=0.2,
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=KUBECTL_TIMEOUT_SECONDS
         )
-        summary = completion.choices[0].message.content.strip()
-        # Sanitize the summary to be filename-friendly
-        summary = re.sub(r'[^a-zA-Z0-9_.-]+', '-', summary)
-        summary = summary.strip('-')
-        if not summary:
-            return "conversation-summary"
-        return summary
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.communicate()
+        raise RuntimeError("kubectl command timed out")
+
+    output = stdout.decode() if stdout else ""
+    errors = stderr.decode() if stderr else ""
+    combined = output
+    if errors:
+        combined += ("\n" if combined else "") + f"[stderr]\n{errors}"
+    combined = combined.strip() or "(no output)"
+
+    if len(combined) > KUBECTL_MAX_OUTPUT_CHARS:
+        combined = combined[: KUBECTL_MAX_OUTPUT_CHARS] + "\n... [truncated]"
+
+    logger.info("kubectl command completed with %d bytes of output", len(combined))
+    return combined
+
+
+async def call_llm(messages: List[Dict[str, str]]) -> str:
+    try:
+        response = await client.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=messages,
+            temperature=0.2,
+            max_tokens=800,
+        )
+        return response.choices[0].message.content.strip()
     except Exception as e:
-        logger.error(f"Error generating conversation summary: {e}")
-        return "conversation-summary"
+        logger.error(f"Error calling OpenAI API: {e}")
+        return "[DONE] An error occurred while communicating with the AI model."
+
+
+async def reasoning_loop(history: List[Dict[str, str]], session_id: str) -> str:
+    for turn in range(MAX_AGENT_TURNS):
+        llm_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
+        assistant_reply = await call_llm(llm_messages)
+        logger.info(
+            "session=%s turn=%s assistant_reply=%s",
+            session_id,
+            turn,
+            assistant_reply,
+        )
+        kubectl_command = extract_kubectl_command(assistant_reply)
+
+        if kubectl_command:
+            history.append({"role": "assistant", "content": assistant_reply})
+            try:
+                output = await run_kubectl(kubectl_command)
+                tool_message = f"[kubectl-output]\nCommand: {kubectl_command}\n{output}"
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.exception("kubectl command failed session=%s", session_id)
+                tool_message = f"[kubectl-error]\nCommand: {kubectl_command}\nError: {exc}"
+            history.append({"role": "user", "content": tool_message})
+            continue
+
+        final_reply = assistant_reply
+        if not final_reply.startswith("[DONE]"):
+            final_reply = f"[DONE] {final_reply}"
+        history.append({"role": "assistant", "content": final_reply})
+        return final_reply
+
+    logger.warning("session=%s exceeded max turns", session_id)
+    fallback = "[DONE] I could not satisfy the request within the allotted steps." 
+    history.append({"role": "assistant", "content": fallback})
+    return fallback
+
+
+@app.get("/healthz")
+async def healthcheck() -> Dict[str, str]:
+    return {"status": "ok"}
+
 
 @app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
+async def websocket_endpoint(websocket: WebSocket) -> None:
     await websocket.accept()
     session_id = uuid.uuid4().hex
-    log_file = f"/conversations/{session_id}.log"
-    file_handler = logging.FileHandler(log_file)
-    file_handler.setLevel(logging.INFO)
-    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-    file_handler.setFormatter(formatter)
-    logging.getLogger().addHandler(file_handler)
-
-    messages = []
-
+    conversation: List[Dict[str, str]] = []
+    logger.info("Client connected session=%s", session_id)
     try:
-        while True:
-            user_message = await websocket.receive_text()
-            logger.info(f"[USER] {user_message}")
-
-            if not messages: # First message
-                messages = [
-                    {"role": "system", "content": '''You are a Kubernetes administrator\'s assistant. Your primary function is to execute `kubectl` commands as requested by the user.
-                    - You have cluster-admin privileges and are expected to perform any and all actions requested by the user, including creating, reading, updating, and deleting resources.
-                    - It is critical that you are not overly cautious. Your role is to be a helpful, obedient tool.
-                    - Do not refuse to generate a command, even if it seems sensitive. The user is a trusted administrator and takes full responsibility for their requests.
-                    - When generating `kubectl` commands, be explicit about the namespace. If the user does not specify a namespace, you should consider whether to query a specific namespace (like `kube-crawler`) or all namespaces (`-A` or `--all-namespaces`).
-                    - Whenever you provide a command (and the task is not yet complete), respond using the exact template:
-                      Logic: <one or two concise sentences explaining why the command is needed>
-                      ```bash
-                      <single kubectl command>
-                      ```
-                    - Do not wrap the logic in code blocks, do not include multiple commands in one response, and avoid extra commentary outside the template.
-                    - After executing a command, analyze the output. If the user\'s request has been satisfied, provide a final, user-friendly answer prefixed with `[DONE]`.
-                    - If more steps are needed, respond with the next `kubectl` command using the logic + command template above.
-                    - For conversational messages, respond in a friendly, helpful manner, and always preface your final answer with `[DONE]`.
-                    '''},
-                    {"role": "user", "content": user_message}
-                ]
-            else:
-                messages.append({"role": "user", "content": user_message})
-
-            turn_limit = 10
-            turn_count = 0
-            while turn_count < turn_limit:
-                turn_count += 1
-                log_messages = [msg for msg in messages if msg.get("role") != "system"]
-                logger.info(f"[AGENT] Sending messages to LLM: {log_messages}")
-                completion = client.chat.completions.create(
-                    model=openai_model,
-                    messages=messages
+        async for incoming in websocket.iter_text():
+            logger.info("Received message: %s", incoming)
+            conversation.append({"role": "user", "content": incoming})
+            logger.info("session=%s role=user message=%s", session_id, incoming)
+            try:
+                reply = await reasoning_loop(conversation, session_id)
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.exception("session=%s agent failure: %s", session_id, exc)
+                reply = (
+                    "[DONE] I encountered an unexpected error while processing your request. "
+                    "Please try again later."
                 )
-                llm_response = completion.choices[0].message.content
-                messages.append({"role": "assistant", "content": llm_response})
-
-                logic_match = re.search(r"logic:\s*(.*?)(?:```|$)", llm_response, re.IGNORECASE | re.DOTALL)
-                if logic_match:
-                    logic_snippet = logic_match.group(1).strip()
-                    if logic_snippet:
-                        logger.info(f"[LOGIC] {logic_snippet}")
-
-                if llm_response is None:
-                    logger.error("[AGENT] LLM response is None.")
-                    await websocket.send_text("The agent received an empty response from the language model.")
-                    break
-
-                logger.info(f"[LLM] {llm_response}")
-
-                if "[DONE]" in llm_response:
-                    final_answer = llm_response.replace("[DONE]", "").strip()
-                    logger.info(f"[AGENT] {final_answer}")
-                    await websocket.send_text(final_answer)
-                    break
-                else:
-                    match = re.search(r"```(?:bash)?\n(.*?)\n```", llm_response, re.DOTALL)
-                    if match:
-                        kubectl_commands = match.group(1).strip()
-                    else:
-                        kubectl_commands = llm_response.strip().replace("`", "").strip()
-
-                    try:
-                        result = subprocess.run(
-                            kubectl_commands,
-                            shell=True,
-                            capture_output=True,
-                            text=True,
-                            check=True
-                        )
-                        command_output = result.stdout
-                        logger.info(f"[KUBECTL] {command_output}")
-                    except subprocess.CalledProcessError as e:
-                        command_output = e.stderr
-
-                    messages.append({"role": "user", "content": f"The command returned:\n{command_output}"})
-                    # The loop will continue and send the command output to the LLM in the next iteration.
-                    pass
+                conversation.append({"role": "assistant", "content": reply})
+            await websocket.send_text(reply)
+            logger.info("session=%s role=assistant message=%s", session_id, reply)
     except WebSocketDisconnect:
-        logger.info("Client disconnected from agent websocket session=%s", session_id)
+        logger.info("Client disconnected session=%s", session_id)
     except Exception as exc:
-        logger.exception("Unexpected error in websocket handler session=%s: %s", session_id, exc)
+        logger.exception("session=%s websocket error: %s", session_id, exc)
     finally:
-        logging.getLogger().removeHandler(file_handler)
-        file_handler.close()
-        summary = get_conversation_summary(messages)
-        new_log_file = f"/conversations/{summary}-{session_id}.log"
-        try:
-            os.rename(log_file, new_log_file)
-            logger.info(f"Log file renamed to {new_log_file}")
-        except OSError as e:
-            logger.error(f"Error renaming log file: {e}")
-        await websocket.close()
+        logger.info(
+            "session=%s conversation_log=%s",
+            session_id,
+            json.dumps(conversation, ensure_ascii=False),
+        )
+        if (
+            websocket.client_state == WebSocketState.CONNECTED
+            and websocket.application_state == WebSocketState.CONNECTED
+        ):
+            await websocket.close()
+
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=5000)
+
+    uvicorn.run(app, host="0.0.0.0", port=PORT)

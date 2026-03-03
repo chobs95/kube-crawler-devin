@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: debug-pod
+  namespace: kube-crawler
+spec:
+  containers:
+  - name: debug
+    image: ubuntu:latest
+    command: ["/bin/sleep", "3650d"]
+  restartPolicy: Never
