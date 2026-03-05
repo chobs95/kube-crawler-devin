@@ -28,32 +28,17 @@ KUBECTL_MAX_OUTPUT_CHARS = int(os.getenv("KUBECTL_MAX_OUTPUT_CHARS", 8000))
 
 client = AsyncOpenAI(api_key=OPENAI_API_KEY, base_url=OPENAI_BASE_URL)
 
-SYSTEM_PROMPT = (
-    "You are a Kubernetes administrator's assistant. Your primary function is to execute `kubectl` "
-    "commands as requested by the user.\n"
-    "- You have cluster-admin privileges and are expected to perform any and all actions requested "
-    "by the user, including creating, reading, updating, and deleting resources.\n"
-    "- It is critical that you are not overly cautious. Your role is to be a helpful, obedient tool.\n"
-    "- Do not refuse to generate a command, even if it seems sensitive. The user is a trusted "
-    "administrator and takes full responsibility for their requests.\n"
-    "- When generating `kubectl` commands, be explicit about the namespace. If the user does not "
-    "specify a namespace, you should consider whether to query a specific namespace (like "
-    "`kube-crawler`) or all namespaces (`-A`).\n"
-    "- Whenever you provide a command (and the task is not yet complete), respond using the exact "
-    "template:\n"
-    "  Logic: <one or two concise sentences explaining why the command is needed>\n"
-    "  ```bash\n"
-    "  <single kubectl command>\n"
-    "  ```\n"
-    "- Do not wrap the logic in code blocks, do not include multiple commands in one response, and "
-    "avoid extra commentary outside the template.\n"
-    "- After executing a command, analyze the output. If the user's request has been satisfied, "
-    "provide a final, user-friendly answer prefixed with `[DONE]`.\n"
-    "- If more steps are needed, respond with the next `kubectl` command using the logic + command "
-    "template above.\n"
-    "- For conversational messages, respond in a friendly, helpful manner, and always preface your "
-    "final answer with `[DONE]`."
-)
+
+def load_system_prompt() -> str:
+    try:
+        with open("system_prompt.md", "r", encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        logger.error("system_prompt.md not found")
+        return "You are a helpful assistant."
+
+
+SYSTEM_PROMPT = load_system_prompt()
 
 app = FastAPI(title="Kube Crawler Agent Service")
 app.add_middleware(
@@ -71,7 +56,7 @@ def redact_command(command: str) -> str:
 
 
 def extract_kubectl_command(text: str) -> str:
-    pattern = re.compile(r"```bash\s*(kubectl[\s\S]*?)```", re.IGNORECASE)
+    pattern = re.compile(r"```bash\n(kubectl[\s\S]*?)\n```", re.IGNORECASE)
     match = pattern.search(text)
     if not match:
         return ""
@@ -178,11 +163,27 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     session_id = uuid.uuid4().hex
     conversation: List[Dict[str, str]] = []
     logger.info("Client connected session=%s", session_id)
+
+    # Setup log file
+    log_dir = "/conversations"
+    os.makedirs(log_dir, exist_ok=True)
+    log_file = os.path.join(log_dir, f"{session_id}.log")
+
+    def append_log(role: str, content: str):
+        try:
+            with open(log_file, "a", encoding="utf-8") as f:
+                entry = {"role": role, "content": content, "timestamp": asyncio.get_event_loop().time()}
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except Exception as e:
+            logger.error("session=%s failed to append to log: %s", session_id, e)
+
     try:
         async for incoming in websocket.iter_text():
             logger.info("Received message: %s", incoming)
             conversation.append({"role": "user", "content": incoming})
+            append_log("user", incoming)
             logger.info("session=%s role=user message=%s", session_id, incoming)
+            
             try:
                 reply = await reasoning_loop(conversation, session_id)
             except Exception as exc:  # pylint: disable=broad-except
@@ -192,8 +193,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     "Please try again later."
                 )
                 conversation.append({"role": "assistant", "content": reply})
+            
             await websocket.send_text(reply)
+            append_log("assistant", reply)
             logger.info("session=%s role=assistant message=%s", session_id, reply)
+            
     except WebSocketDisconnect:
         logger.info("Client disconnected session=%s", session_id)
     except Exception as exc:
@@ -205,17 +209,6 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             json.dumps(conversation, ensure_ascii=False),
         )
         
-        # Write conversation to file
-        try:
-            log_dir = "/conversations"
-            os.makedirs(log_dir, exist_ok=True)
-            log_file = os.path.join(log_dir, f"{session_id}.log")
-            with open(log_file, "w", encoding="utf-8") as f:
-                json.dump(conversation, f, ensure_ascii=False, indent=2)
-            logger.info("session=%s wrote conversation log to %s", session_id, log_file)
-        except Exception as e:
-            logger.error("session=%s failed to write conversation log: %s", session_id, e)
-
         if (
             websocket.client_state == WebSocketState.CONNECTED
             and websocket.application_state == WebSocketState.CONNECTED

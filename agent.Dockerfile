@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir -r requirements-agent.txt
 
 # Copy the content of the local src directory to the working directory
 COPY src/agent/main.py .
+COPY src/agent/system_prompt.md .
 
 # Make port 5000 available to the world outside this container
 EXPOSE 5000
