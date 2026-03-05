@@ -204,6 +204,18 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             session_id,
             json.dumps(conversation, ensure_ascii=False),
         )
+        
+        # Write conversation to file
+        try:
+            log_dir = "/conversations"
+            os.makedirs(log_dir, exist_ok=True)
+            log_file = os.path.join(log_dir, f"{session_id}.log")
+            with open(log_file, "w", encoding="utf-8") as f:
+                json.dump(conversation, f, ensure_ascii=False, indent=2)
+            logger.info("session=%s wrote conversation log to %s", session_id, log_file)
+        except Exception as e:
+            logger.error("session=%s failed to write conversation log: %s", session_id, e)
+
         if (
             websocket.client_state == WebSocketState.CONNECTED
             and websocket.application_state == WebSocketState.CONNECTED
