@@ -74,13 +74,26 @@ def redact_command(command: str) -> str:
 
 
 def extract_kubectl_command(text: str) -> str:
+    """Extracts a kubectl command from the assistant's reply."""
+    # Regex to find a kubectl command within a bash markdown block
     pattern = re.compile(r"```bash\n(kubectl[\s\S]*?)\n```", re.IGNORECASE)
     match = pattern.search(text)
-    if not match:
-        return ""
-    command = match.group(1).strip()
-    first_line = command.splitlines()[0].strip()
-    return first_line
+    if match:
+        # Return the full command, preserving newlines
+        return match.group(1).strip()
+
+    # Fallback for when the LLM forgets the markdown, but includes "bash"
+    stripped_text = text.strip()
+    if stripped_text.lower().startswith("bash\n"):
+        potential_command = stripped_text[len("bash\n") :].strip()
+        if potential_command.lower().startswith("kubectl"):
+            return potential_command
+
+    # Fallback for when the LLM just returns the command
+    if stripped_text.lower().startswith("kubectl"):
+        return stripped_text
+
+    return ""
 
 
 def validate_kubectl_command(command: str) -> None:
