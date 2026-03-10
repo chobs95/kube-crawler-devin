@@ -15,6 +15,24 @@ from starlette.websockets import WebSocketState
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("kube-crawler-agent")
 
+LOG_DIR = "/conversations"
+os.makedirs(LOG_DIR, exist_ok=True)
+
+
+def append_log(session_id: str, role: str, content: str):
+    log_file = os.path.join(LOG_DIR, f"{session_id}.log")
+    try:
+        with open(log_file, "a", encoding="utf-8") as f:
+            entry = {
+                "role": role,
+                "content": content,
+                "timestamp": asyncio.get_event_loop().time(),
+            }
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception as e:
+        logger.error("session=%s failed to append to log: %s", session_id, e)
+
+
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 if not OPENAI_API_KEY:
     raise RuntimeError("OPENAI_API_KEY environment variable is required")
@@ -120,7 +138,11 @@ async def call_llm(messages: List[Dict[str, str]]) -> str:
 async def reasoning_loop(history: List[Dict[str, str]], session_id: str) -> str:
     for turn in range(MAX_AGENT_TURNS):
         llm_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
+        append_log(
+            session_id, "llm-request", json.dumps(llm_messages, ensure_ascii=False)
+        )
         assistant_reply = await call_llm(llm_messages)
+        append_log(session_id, "llm-response", assistant_reply)
         logger.info(
             "session=%s turn=%s assistant_reply=%s",
             session_id,
@@ -164,26 +186,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     conversation: List[Dict[str, str]] = []
     logger.info("Client connected session=%s", session_id)
 
-    # Setup log file
-    log_dir = "/conversations"
-    os.makedirs(log_dir, exist_ok=True)
-    log_file = os.path.join(log_dir, f"{session_id}.log")
-
-    def append_log(role: str, content: str):
-        try:
-            with open(log_file, "a", encoding="utf-8") as f:
-                entry = {"role": role, "content": content, "timestamp": asyncio.get_event_loop().time()}
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        except Exception as e:
-            logger.error("session=%s failed to append to log: %s", session_id, e)
-
     try:
         async for incoming in websocket.iter_text():
             logger.info("Received message: %s", incoming)
             conversation.append({"role": "user", "content": incoming})
-            append_log("user", incoming)
+            append_log(session_id, "user", incoming)
             logger.info("session=%s role=user message=%s", session_id, incoming)
-            
+
             try:
                 reply = await reasoning_loop(conversation, session_id)
             except Exception as exc:  # pylint: disable=broad-except
@@ -193,9 +202,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     "Please try again later."
                 )
                 conversation.append({"role": "assistant", "content": reply})
-            
+
             await websocket.send_text(reply)
-            append_log("assistant", reply)
+            append_log(session_id, "assistant", reply)
             logger.info("session=%s role=assistant message=%s", session_id, reply)
             
     except WebSocketDisconnect:
