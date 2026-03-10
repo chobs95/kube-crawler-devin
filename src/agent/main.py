@@ -140,7 +140,7 @@ async def call_llm(messages: List[Dict[str, str]]) -> str:
             model=OPENAI_MODEL,
             messages=messages,
             temperature=0.2,
-            max_tokens=800,
+            max_tokens=2048,
         )
         return response.choices[0].message.content.strip()
     except Exception as e:
@@ -152,7 +152,7 @@ async def reasoning_loop(history: List[Dict[str, str]], session_id: str) -> str:
     for turn in range(MAX_AGENT_TURNS):
         llm_messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
         append_log(
-            session_id, "llm-request", json.dumps(llm_messages, ensure_ascii=False)
+            session_id, "llm-request", json.dumps(history, ensure_ascii=False)
         )
         assistant_reply = await call_llm(llm_messages)
         append_log(session_id, "llm-response", assistant_reply)
