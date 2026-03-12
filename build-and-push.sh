@@ -1,6 +1,6 @@
 #!/bin/bash
 
-REGISTRY="europe-west2-docker.pkg.dev/francis-sandbox-xsza6/barclays"
+REGISTRY="europe-west2-docker.pkg.dev/charlier-sandbox-pdz1f/barclays"
 TAG=$(date +%s)
 
 echo "Building and pushing Docker images to ${REGISTRY}"
@@ -24,6 +24,6 @@ kubectl apply -f k8s/chatbot/
 kubectl apply -f k8s/agent/
 
 # Update deployments with new image tags
-CONFIG_HASH=$(sha256sum nginx.conf | awk '{print $1}')
+CONFIG_HASH=$(shasum -a 256 nginx.conf | awk '{print $1}')
 sed -e "s/__TAG__/${TAG}/g" -e "s/__CONFIG_HASH__/${CONFIG_HASH}/g" k8s/chatbot/deployment.yaml | kubectl apply -f -
 sed "s/__TAG__/${TAG}/g" k8s/agent/deployment.yaml | kubectl apply -f -

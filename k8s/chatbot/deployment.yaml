@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
       - name: chatbot-server
-        image: europe-west2-docker.pkg.dev/francis-sandbox-xsza6/barclays/kube-crawler-chatbot:__TAG__
+        image: europe-west2-docker.pkg.dev/charlier-sandbox-pdz1f/barclays/kube-crawler-chatbot:__TAG__
         imagePullPolicy: Always
         ports:
         - containerPort: 80

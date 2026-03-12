@@ -17,7 +17,7 @@ spec:
       automountServiceAccountToken: true
       containers:
       - name: agent-server
-        image: europe-west2-docker.pkg.dev/francis-sandbox-xsza6/barclays/kube-crawler-agent:__TAG__
+        image: europe-west2-docker.pkg.dev/charlier-sandbox-pdz1f/barclays/kube-crawler-agent:__TAG__
         ports:
         - containerPort: 3001
         volumeMounts:
