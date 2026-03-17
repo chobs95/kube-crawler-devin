@@ -29,7 +29,8 @@ async def get_workload_summary(
     # Layer 1: Redis hot cache
     cached = await redis.get_resource(namespace, kind, name)
     if cached:
-        workload_facts = json.loads(cached)
+        full_resource = json.loads(cached)
+        workload_facts = full_resource.get("facts", {})
     else:
         # Layer 2: Postgres
         row = await pg.fetchrow(
