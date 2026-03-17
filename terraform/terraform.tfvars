@@ -1,0 +1,10 @@
+project_id           = "charlier-sandbox-pdz1f" 
+k8s-cluster          = "barclays-k8s" # Name variable as you wish
+vpc                  = "barclays-k8s" # Name variable as you wish
+subnet               = "barclays-k8s" # Name variable as you wish
+zone                 = "europe-west2-a" # Leave as is
+region               = "europe-west2" # Leave as is
+subnet-ip-cidr-range = "10.0.1.0/24" # Leave as is
+k8s-nodes            = 1 # Desire >1 to test HA
+disk_size_gb         = 25 # Leave as is
+machine_type         = "e2-standard-4" # Require 2 vCPUs and 8GB RAM for the minimum requirementx
