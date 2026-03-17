@@ -40,7 +40,7 @@ async def save_session(
     max_messages = _MAX_TURNS_IN_CONTEXT * 2
     session.recent_turns = session.recent_turns[-max_messages:]
 
-    await redis.set(f"session:{session_id}", session.model_dump_json(), ex=_SESSION_TTL)
+    await redis.set(f"session:{session.session_id}", session.model_dump_json(), ex=_SESSION_TTL)
     return session
 
 
