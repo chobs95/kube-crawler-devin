@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-orchestrator
+  namespace: kube-crawler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chat-orchestrator
+  template:
+    metadata:
+      labels:
+        app: chat-orchestrator
+    spec:
+      # No cluster access needed — reads from Postgres/Redis only
+      automountServiceAccountToken: false
+      containers:
+        - name: orchestrator
+          image: europe-west2-docker.pkg.dev/charlier-sandbox-pdz1f/barclays/kube-crawler-orchestrator:__TAG__
+          ports:
+            - containerPort: 3001
+          env:
+            - name: POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: dsn
+            - name: REDIS_URL
+              value: redis://redis.kube-crawler.svc.cluster.local:6379
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: openai-secret
+                  key: api-key
+            - name: OPENAI_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: orchestrator-config
+                  key: openai-base-url
+                  optional: true
+            - name: OPENAI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: orchestrator-config
+                  key: openai-model
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 3001
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chat-orchestrator
+  namespace: kube-crawler
+spec:
+  selector:
+    app: chat-orchestrator
+  ports:
+    - port: 5000
+      targetPort: 3001
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orchestrator-config
+  namespace: kube-crawler
+data:
+  openai-base-url: "https://api.dev.halo.engineer/v1/ai"
+  openai-model: "google/gemini-3-pro-preview"

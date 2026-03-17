@@ -1,0 +1,27 @@
+# kube-crawler configuration reference
+# Override with environment variables in production.
+
+observer:
+  postgres_dsn: "${POSTGRES_DSN}"
+  redis_addr: "${REDIS_ADDR:redis:6379}"
+  leader_election: false
+  health_probe_addr: ":8081"
+
+orchestrator:
+  port: 3001
+  postgres_dsn: "${POSTGRES_DSN}"
+  redis_url: "${REDIS_URL:redis://redis:6379}"
+  openai_api_key: "${OPENAI_API_KEY}"
+  openai_base_url: "${OPENAI_BASE_URL:}"
+  openai_model: "${OPENAI_MODEL:gpt-4o-mini}"
+  llm_timeout_seconds: 15
+  context_max_events: 8
+  context_event_age_minutes: 60
+  session_ttl_seconds: 3600
+  max_turns_in_context: 3
+
+summarizer:
+  postgres_dsn: "${POSTGRES_DSN}"
+  redis_url: "${REDIS_URL:redis://redis:6379}"
+  tick_interval_seconds: 30
+  summary_ttl_minutes: 5

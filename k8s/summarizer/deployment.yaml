@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incident-summarizer
+  namespace: kube-crawler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: incident-summarizer
+  template:
+    metadata:
+      labels:
+        app: incident-summarizer
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: summarizer
+          image: europe-west2-docker.pkg.dev/charlier-sandbox-pdz1f/barclays/kube-crawler-summarizer:__TAG__
+          env:
+            - name: POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: dsn
+            - name: REDIS_URL
+              value: redis://redis.kube-crawler.svc.cluster.local:6379
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi

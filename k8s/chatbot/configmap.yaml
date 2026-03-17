@@ -22,7 +22,7 @@ data:
             }
 
             location /ws {
-                proxy_pass http://agent-server.kube-crawler.svc.cluster.local:5000/ws;
+                proxy_pass http://chat-orchestrator.kube-crawler.svc.cluster.local:5000/ws;
                 proxy_http_version 1.1;
                 proxy_set_header Upgrade $http_upgrade;
                 proxy_set_header Connection "Upgrade";

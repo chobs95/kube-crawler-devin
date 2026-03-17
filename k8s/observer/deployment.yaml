@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kube-observer
+  namespace: kube-crawler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kube-observer
+  template:
+    metadata:
+      labels:
+        app: kube-observer
+    spec:
+      serviceAccountName: kube-observer-sa
+      containers:
+        - name: observer
+          image: europe-west2-docker.pkg.dev/charlier-sandbox-pdz1f/barclays/kube-crawler-observer:__TAG__
+          env:
+            - name: POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: dsn
+            - name: REDIS_ADDR
+              value: redis.kube-crawler.svc.cluster.local:6379
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
