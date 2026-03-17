@@ -1,12 +1,25 @@
 #!/bin/bash
 # build-and-push.sh
-# Builds, pushes, and deploys all kube-crawler services.
+# Provisions GCP infrastructure with Terraform, then builds, pushes, and
+# deploys all kube-crawler services.
 # Run from the repo root.
 #
 # Usage:
-#   ./build-and-push.sh              # build + deploy everything
-#   ./build-and-push.sh --no-build   # deploy only (skip image builds, reuse latest TAG from k8s)
-#   ./build-and-push.sh --skip-infra # build + deploy apps only (skip postgres/redis apply)
+#   ./build-and-push.sh                        # provision + build + deploy everything
+#   ./build-and-push.sh --no-build              # deploy only (skip image builds, reuse latest TAG from k8s)
+#   ./build-and-push.sh --skip-infra            # build + deploy apps only (skip postgres/redis apply)
+#   ./build-and-push.sh --skip-terraform        # skip Terraform provisioning
+#   ./build-and-push.sh --terraform-plan-only   # run Terraform init + plan without applying
+#
+# Environment variables:
+#   GOOGLE_APPLICATION_CREDENTIALS  Path to a GCP service-account key JSON file.
+#                                   If unset, the script falls back to the active
+#                                   gcloud application-default credentials.
+#   GOOGLE_PROJECT                  (optional) Override the GCP project ID.
+#   GOOGLE_REGION                   (optional) Override the GCP region.
+#   GOOGLE_ZONE                     (optional) Override the GCP zone.
+#   TF_VAR_*                        Any Terraform variable can be overridden via
+#                                   the standard TF_VAR_ prefix (e.g. TF_VAR_k8s_nodes=3).
 
 set -euo pipefail
 
@@ -16,11 +29,15 @@ TAG=$(date +%s)
 
 NO_BUILD=false
 SKIP_INFRA=false
+SKIP_TERRAFORM=false
+TERRAFORM_PLAN_ONLY=false
 
 for arg in "$@"; do
   case $arg in
-    --no-build)   NO_BUILD=true ;;
-    --skip-infra) SKIP_INFRA=true ;;
+    --no-build)            NO_BUILD=true ;;
+    --skip-infra)          SKIP_INFRA=true ;;
+    --skip-terraform)      SKIP_TERRAFORM=true ;;
+    --terraform-plan-only) TERRAFORM_PLAN_ONLY=true ;;
   esac
 done
 
@@ -39,8 +56,86 @@ require_tool() {
 require_tool podman
 require_tool kubectl
 
+if [ "$SKIP_TERRAFORM" = false ]; then
+  require_tool terraform
+  require_tool gcloud
+fi
+
 # ─────────────────────────────────────────────────────────────────────────────
-# 1. Build & push images
+# 1. Terraform — provision GCP resources (VPC, Subnet, GKE cluster)
+# ─────────────────────────────────────────────────────────────────────────────
+
+TERRAFORM_DIR="$(cd "$(dirname "$0")" && pwd)/terraform"
+
+if [ "$SKIP_TERRAFORM" = false ]; then
+  log "Terraform: provisioning GCP infrastructure"
+
+  # --- Authentication -------------------------------------------------------
+  # Option 1: Service-account key file (preferred in CI).
+  # Option 2: Active gcloud application-default credentials.
+  if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+    if [ ! -f "${GOOGLE_APPLICATION_CREDENTIALS}" ]; then
+      fail "GOOGLE_APPLICATION_CREDENTIALS is set but the file does not exist: ${GOOGLE_APPLICATION_CREDENTIALS}"
+    fi
+    log "Authenticating with service-account key: ${GOOGLE_APPLICATION_CREDENTIALS}"
+    gcloud auth activate-service-account --key-file="${GOOGLE_APPLICATION_CREDENTIALS}" --quiet
+    ok "service-account activated"
+  else
+    # Verify that *some* gcloud credentials are available.
+    if ! gcloud auth application-default print-access-token >/dev/null 2>&1; then
+      fail "No GCP credentials found. Set GOOGLE_APPLICATION_CREDENTIALS or run 'gcloud auth application-default login'."
+    fi
+    ok "using active gcloud application-default credentials"
+  fi
+
+  # --- Optional env-var overrides → TF_VAR_* --------------------------------
+  if [ -n "${GOOGLE_PROJECT:-}" ]; then
+    export TF_VAR_project_id="${GOOGLE_PROJECT}"
+  fi
+  if [ -n "${GOOGLE_REGION:-}" ]; then
+    export TF_VAR_region="${GOOGLE_REGION}"
+  fi
+  if [ -n "${GOOGLE_ZONE:-}" ]; then
+    export TF_VAR_zone="${GOOGLE_ZONE}"
+  fi
+
+  # --- Terraform init -------------------------------------------------------
+  log "Terraform: initializing"
+  terraform -chdir="${TERRAFORM_DIR}" init -input=false
+  ok "terraform init"
+
+  # --- Terraform plan -------------------------------------------------------
+  log "Terraform: planning changes"
+  terraform -chdir="${TERRAFORM_DIR}" plan -input=false -out=tfplan
+  ok "terraform plan"
+
+  # --- Terraform apply (unless --terraform-plan-only) -----------------------
+  if [ "$TERRAFORM_PLAN_ONLY" = true ]; then
+    log "--terraform-plan-only set, skipping apply"
+  else
+    log "Terraform: applying changes"
+    terraform -chdir="${TERRAFORM_DIR}" apply -input=false -auto-approve tfplan
+    ok "terraform apply"
+
+    # --- Configure kubectl with the newly provisioned cluster ---------------
+    TF_PROJECT=$(terraform -chdir="${TERRAFORM_DIR}" output -raw project)
+    TF_ZONE=$(terraform -chdir="${TERRAFORM_DIR}" output -raw zone)
+    TF_CLUSTER=$(terraform -chdir="${TERRAFORM_DIR}" output -raw cluster)
+
+    log "Configuring kubectl for cluster ${TF_CLUSTER} (${TF_PROJECT} / ${TF_ZONE})"
+    gcloud container clusters get-credentials "${TF_CLUSTER}" \
+      --project="${TF_PROJECT}" \
+      --zone="${TF_ZONE}" \
+      --quiet
+    ok "kubectl configured for ${TF_CLUSTER}"
+  fi
+
+else
+  log "--skip-terraform set, skipping Terraform provisioning"
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2. Build & push images
 # ─────────────────────────────────────────────────────────────────────────────
 
 if [ "$NO_BUILD" = false ]; then
@@ -92,7 +187,7 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. Infrastructure (postgres, redis, RBAC)
+# 3. Infrastructure (postgres, redis, RBAC)
 #    Idempotent — safe to run on every deploy.
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -133,7 +228,7 @@ if [ "$SKIP_INFRA" = false ]; then
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 3. Apply static manifests (Services, ConfigMaps, etc.)
+# 4. Apply static manifests (Services, ConfigMaps, etc.)
 # ─────────────────────────────────────────────────────────────────────────────
 
 log "Applying application manifests..."
@@ -147,7 +242,7 @@ kubectl apply -f k8s/orchestrator/deployment.yaml
 ok "orchestrator service + configmap"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 4. Deploy applications with substituted image tags
+# 5. Deploy applications with substituted image tags
 # ─────────────────────────────────────────────────────────────────────────────
 
 log "Deploying application pods (TAG=${TAG})..."
@@ -172,7 +267,7 @@ sed "s/__TAG__/${TAG}/g" k8s/summarizer/deployment.yaml | kubectl apply -f -
 ok "summarizer deployment"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 5. Wait for rollouts
+# 6. Wait for rollouts
 # ─────────────────────────────────────────────────────────────────────────────
 
 log "Waiting for rollouts..."
@@ -183,7 +278,7 @@ kubectl rollout status deployment/kube-observer     -n "${NAMESPACE}" --timeout=
 kubectl rollout status deployment/incident-summarizer -n "${NAMESPACE}" --timeout=120s && ok "summarizer ready"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 6. Print status
+# 7. Print status
 # ─────────────────────────────────────────────────────────────────────────────
 
 log "Deployment complete (TAG=${TAG})"
